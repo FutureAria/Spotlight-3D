@@ -1,0 +1,1003 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>무빙헤드 빔 라이트 — 시네마틱 제품 분해</title>
+<style>
+  html, body {
+    margin: 0; padding: 0;
+    width: 100%; height: 100%;
+    overflow: hidden;
+    /* [배경] 중앙이 밝고 가장자리로 갈수록 어두워지는 스튜디오 그라데이션 */
+    background: radial-gradient(ellipse at 50% 40%,
+      #0a0a14 0%, #05050c 55%, #000000 100%);
+    font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  }
+  /* WebGL 캔버스 — 투명 배경으로 두어 위 그라데이션이 비쳐 보이게 함 */
+  #scene {
+    position: fixed; inset: 0;
+    width: 100vw; height: 100vh;
+    display: block;
+    /* 캔버스 자체에 미세한 필름 그레이딩 */
+    filter: contrast(1.04) brightness(1.01) saturate(1.05);
+  }
+  /* CSS2D 라벨 레이어 (마우스 통과) */
+  #labels {
+    position: fixed; inset: 0;
+    pointer-events: none;
+    z-index: 8;
+    overflow: hidden;
+  }
+  .part-label {
+    color: rgba(255, 255, 255, 0.7);
+    font-size: 10px;
+    letter-spacing: 2px;
+    white-space: nowrap;
+    text-shadow: 0 0 10px rgba(120, 160, 255, 0.35);
+    transform: translate(10px, -6px);
+    opacity: 0;
+    transition: opacity 0.15s linear;
+  }
+  .part-label::before {
+    content: "";
+    display: inline-block;
+    width: 5px; height: 5px;
+    margin-right: 7px;
+    border-radius: 50%;
+    background: rgba(180, 205, 255, 0.85);
+    box-shadow: 0 0 6px rgba(150, 190, 255, 0.8);
+    vertical-align: middle;
+  }
+  /* 가장자리 비네팅 */
+  #vignette {
+    position: fixed; inset: 0;
+    pointer-events: none;
+    z-index: 10;
+    background: radial-gradient(ellipse at center,
+      rgba(0,0,0,0) 42%, rgba(0,0,0,0.28) 72%, rgba(0,0,0,0.6) 100%);
+  }
+  /* 하단 중앙 제품 캡션 */
+  #caption {
+    position: fixed; left: 0; right: 0; bottom: 6vh;
+    z-index: 11; text-align: center; pointer-events: none;
+    color: rgba(255,255,255,0.4);
+    letter-spacing: 5px; font-size: 11px;
+    text-transform: none;
+    opacity: 0; animation: fadeIn 3.5s ease 0.8s forwards;
+    text-shadow: 0 0 18px rgba(120,160,255,0.2);
+  }
+  /* 좌하단 조작 힌트 */
+  #hint {
+    position: fixed; left: 20px; bottom: 16px;
+    z-index: 11; pointer-events: none;
+    color: rgba(255,255,255,0.22);
+    letter-spacing: 3px; font-size: 10px;
+  }
+  /* 우하단 분해 인디케이터 */
+  #indicator {
+    position: fixed; right: 20px; bottom: 16px;
+    z-index: 11; pointer-events: none;
+    color: rgba(255,255,255,0.32);
+    letter-spacing: 2px; font-size: 10px;
+    text-align: right;
+  }
+  #indicator .bar {
+    margin-top: 6px;
+    width: 180px; height: 2px;
+    background: rgba(255,255,255,0.12);
+    border-radius: 2px; overflow: hidden;
+    margin-left: auto;
+  }
+  #indicator .fill {
+    height: 100%; width: 0%;
+    background: rgba(255,255,255,0.55);
+    box-shadow: 0 0 8px rgba(180,205,255,0.6);
+  }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(8px);} to {opacity: 1; transform: translateY(0);} }
+  /* 로딩 표시 */
+  #loading {
+    position: fixed; inset: 0; z-index: 20;
+    display: flex; align-items: center; justify-content: center;
+    color: rgba(255,255,255,0.5); letter-spacing: 4px; font-size: 11px;
+    transition: opacity 0.6s ease;
+  }
+</style>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+  <div id="labels"></div>
+  <div id="vignette"></div>
+  <div id="caption">무빙헤드 빔 라이트 · 스테이지 시리즈</div>
+  <div id="hint">드래그: 회전 &nbsp;·&nbsp; 스크롤: 분해</div>
+  <div id="indicator">
+    <span id="indTxt">결합 ━━━━━━━ 분해</span>
+    <div class="bar"><div class="fill" id="indFill"></div></div>
+  </div>
+  <div id="loading">로딩 중…</div>
+
+  <!-- Three.js r160 — ESM importmap (CDN만 사용, 외부 에셋 0) -->
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+    }
+  }
+  </script>
+
+  <script type="module">
+  /* =========================================================================
+     무빙헤드 빔 라이트 — 시네마틱 테크니컬 분해 쇼케이스
+     · 줌인  → 부품이 광학축(+Z)/기계축에 정렬되어 분해
+     · 줌아웃 → 한 치 오차 없이 재결합
+     · 드래그 → 오빗 회전
+     microphone.html 의 시네마틱 톤(ACES / 어두운 스튜디오 / 금속질감) 계승
+     ========================================================================= */
+
+  import * as THREE from 'three';
+  import { OrbitControls }      from 'three/addons/controls/OrbitControls.js';
+  import { RoomEnvironment }    from 'three/addons/environments/RoomEnvironment.js';
+  import { EffectComposer }     from 'three/addons/postprocessing/EffectComposer.js';
+  import { RenderPass }         from 'three/addons/postprocessing/RenderPass.js';
+  import { UnrealBloomPass }    from 'three/addons/postprocessing/UnrealBloomPass.js';
+  import { OutputPass }         from 'three/addons/postprocessing/OutputPass.js';
+  import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+  import { RectAreaLightUniformsLib }   from 'three/addons/lights/RectAreaLightUniformsLib.js';
+
+  // ----------------------------------------------------------------- 상수/유틸
+  const PI   = Math.PI;
+  const AX_Z = PI / 2;          // 실린더/디스크의 축(기본 Y)을 광학축(+Z)으로 눕히는 회전값
+  const HEAD_Y = 0.10;          // 헤드(광학계) 중심 높이
+  const BASE_Y = -0.34;         // 베이스 중심 높이
+
+  // 부품 배열 / 라벨 / 스피너(상시 회전) / 인스턴스 분해체 모음
+  const parts          = [];    // 분해 대상 그룹들
+  const labelEls       = [];    // CSS2D 라벨 DOM (페이드용)
+  const spinners       = [];    // { obj, speed } — 결합 시 상시 회전(팬/휠/프리즘)
+  const instExplode    = [];    // InstancedMesh 분해체(나사/볼트) — 프레임마다 매트릭스 갱신
+
+  let renderer, scene, camera, controls, composer, bloomPass, labelRenderer;
+  let lightRoot, leaderLine, leaderPos, beamMesh, beamMat, flareMesh, flareMat;
+  let ledLight, ambient;
+  let explode = 0;              // 현재 분해량(스무딩됨) 0~1
+  const clock = new THREE.Clock();
+
+  const minD = 0.30, maxD = 2.40;  // OrbitControls 거리 범위 — 훨씬 멀리까지 줌아웃 가능
+  // 분해는 이 거리 밴드 안에서만 일어남(멀리 빼도 결합 상태를 유지하며 여백 확보)
+  const explodeNear = 0.30, explodeFar = 1.05;
+
+  function clamp01(v){ return v < 0 ? 0 : v > 1 ? 1 : v; }
+  function easeInOutCubic(t){ return t < 0.5 ? 4*t*t*t : 1 - Math.pow(-2*t+2,3)/2; }
+
+  /* =========================================================================
+     1) 렌더러
+     ========================================================================= */
+  function setupRenderer(){
+    const canvas = document.getElementById('scene');
+    renderer = new THREE.WebGLRenderer({
+      canvas, antialias: true, alpha: true, powerPreference: 'high-performance'
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setClearColor(0x000000, 0);                 // 투명 — CSS 그라데이션이 비침
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;  // 시네마틱 톤매핑
+    renderer.toneMappingExposure = 1.1;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    scene = new THREE.Scene();
+
+    camera = new THREE.PerspectiveCamera(40, window.innerWidth/window.innerHeight, 0.01, 100);
+    camera.position.set(0.78, 0.36, 1.28);               // 초기엔 결합 상태 + 여백 있게 멀리
+  }
+
+  /* =========================================================================
+     2) 환경맵 — RoomEnvironment 를 런타임 생성 (외부 .hdr 의존 0)
+        금속/유리 반사에 부드러운 스튜디오 빛을 입힌다.
+     ========================================================================= */
+  function setupEnvironment(){
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    scene.environment = envTex;
+    pmrem.dispose();
+  }
+
+  /* =========================================================================
+     3) 재질 라이브러리
+     ========================================================================= */
+  const MAT = {};
+  function buildMaterials(){
+    // 다이캐스트 알루미늄 무광 블랙(바디)
+    MAT.alu = new THREE.MeshPhysicalMaterial({
+      color: 0x0f0f0f, metalness: 0.78, roughness: 0.32,
+      clearcoat: 0.35, clearcoatRoughness: 0.45, envMapIntensity: 1.2
+    });
+    // 더 어두운 금속(방열핀/모터)
+    MAT.aluDark = new THREE.MeshPhysicalMaterial({
+      color: 0x141414, metalness: 0.85, roughness: 0.25, envMapIntensity: 1.2
+    });
+    // 다크 크롬/실버 포인트(베젤·핀·볼트)
+    MAT.chrome = new THREE.MeshStandardMaterial({
+      color: 0xcccccc, metalness: 0.98, roughness: 0.06, envMapIntensity: 1.4
+    });
+    MAT.chromeDim = new THREE.MeshStandardMaterial({
+      color: 0x9aa0a8, metalness: 0.95, roughness: 0.18, envMapIntensity: 1.3
+    });
+    // 파라볼릭 미러 리플렉터
+    MAT.mirror = new THREE.MeshStandardMaterial({
+      color: 0xe8e8e8, metalness: 1.0, roughness: 0.045, envMapIntensity: 2.0
+    });
+    // PCB(기판)
+    MAT.pcb = new THREE.MeshStandardMaterial({
+      color: 0x041404, metalness: 0.05, roughness: 0.75,
+      emissive: 0x001a00, emissiveIntensity: 0.12
+    });
+    // 고무/케이블
+    MAT.rubber = new THREE.MeshStandardMaterial({
+      color: 0x161616, metalness: 0.1, roughness: 0.9, envMapIntensity: 0.4
+    });
+    // 트러스 바
+    MAT.truss = new THREE.MeshStandardMaterial({
+      color: 0x1e1e1e, metalness: 0.88, roughness: 0.22, envMapIntensity: 1.1
+    });
+    // 노브
+    MAT.knob = new THREE.MeshStandardMaterial({
+      color: 0x2a2a2a, metalness: 0.7, roughness: 0.4, envMapIntensity: 1.0
+    });
+    // 파워콘 커넥터(블랙/약한 블루)
+    MAT.power = new THREE.MeshStandardMaterial({
+      color: 0x10131a, metalness: 0.3, roughness: 0.7
+    });
+    // LED 칩(항상 밝게 — 비조명 기본재질)
+    MAT.led = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    // 인광체 링(자체 발광)
+    MAT.phosphor = new THREE.MeshStandardMaterial({
+      color: 0xffffcc, emissive: 0xffffcc, emissiveIntensity: 0.6, roughness: 0.5
+    });
+  }
+
+  // 광학 유리(투과) — 씬 전체 5개 이하 유지(렌더 코스트). 렌즈/프리즘/포커스/콜리메이터.
+  function makeGlass(color, transmission, roughness, ior){
+    return new THREE.MeshPhysicalMaterial({
+      color, metalness: 0.0, roughness, transmission, ior,
+      thickness: 0.02, clearcoat: 1.0, clearcoatRoughness: 0.04,
+      transparent: true, envMapIntensity: 1.5,
+      emissive: 0x0011aa, emissiveIntensity: 0.04   // 분해 시 은은한 자체발광
+    });
+  }
+
+  // ---------------------------------------------------------------- 메시 헬퍼
+  function M(geo, mat, parent, x=0,y=0,z=0, rx=0,ry=0,rz=0, shadow=true){
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(x,y,z); m.rotation.set(rx,ry,rz);
+    m.castShadow = shadow; m.receiveShadow = shadow;
+    parent.add(m);
+    return m;
+  }
+
+  /* =========================================================================
+     부품 등록 — userData(home/explodeDir/explodeDist/spin/delay/label) 지정
+     각 부품의 자식 메시는 "로컬 원점" 기준으로 모델링하고, home 으로 배치한다.
+     ========================================================================= */
+  function reg(group, home, off, spin, delay, label){
+    const offset = off.clone();
+    group.position.copy(home);
+    group.userData = {
+      home: home.clone(),
+      explodeDir:  offset.lengthSq() > 1e-9 ? offset.clone().normalize() : new THREE.Vector3(),
+      explodeDist: offset.length(),
+      spin: spin || 0,
+      delay: delay || 0,
+      label: label || null,
+      baseRotZ: group.rotation.z
+    };
+    lightRoot.add(group);
+    parts.push(group);
+    // 이름표(CSS2D 라벨)는 사용하지 않음 — 화면을 깔끔하게 유지
+    return group;
+  }
+
+  // CSS2D 라벨 — 부품 그룹에 부착(분해되면 함께 이동)
+  function makeLabel(group, text){
+    const el = document.createElement('div');
+    el.className = 'part-label';
+    el.textContent = text;
+    const obj = new CSS2DObject(el);
+    obj.position.set(0, 0, 0);
+    group.add(obj);
+    labelEls.push(el);
+  }
+
+  /* =========================================================================
+     팬 빌더 — 하우징(고정) + 블레이드(InstancedMesh, 상시 회전)
+     반환 group 의 축은 +Z. (측면 팬은 호출부에서 그룹을 ry 회전)
+     ========================================================================= */
+  function buildFan(radius, depth, bladeCount, housingMat, bladeMat){
+    const group = new THREE.Group();
+    // 하우징 링
+    M(new THREE.CylinderGeometry(radius, radius, depth, 16, 1, true), housingMat, group, 0,0,0, AX_Z);
+    // 중앙 허브
+    M(new THREE.CylinderGeometry(radius*0.3, radius*0.3, depth*0.8, 12), housingMat, group, 0,0,0, AX_Z);
+    // 블레이드 InstancedMesh (정적 배치, 그룹째 회전)
+    const spinner = new THREE.Group();
+    const bg = new THREE.BoxGeometry(radius*0.62, 0.003, depth*0.7);
+    const inst = new THREE.InstancedMesh(bg, bladeMat, bladeCount);
+    inst.castShadow = false;
+    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(),
+          pos = new THREE.Vector3(), scl = new THREE.Vector3(1,1,1), e = new THREE.Euler();
+    for (let i=0;i<bladeCount;i++){
+      const a = (i/bladeCount) * PI * 2;
+      // 블레이드를 반경 방향으로 배치 + 살짝 비틀기(twist)
+      e.set(0, 0.5, a);                     // z=각도, y=트위스트
+      q.setFromEuler(e);
+      pos.set(Math.cos(a)*radius*0.5, Math.sin(a)*radius*0.5, 0);
+      m4.compose(pos, q, scl);
+      inst.setMatrixAt(i, m4);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    spinner.add(inst);
+    group.add(spinner);
+    return { group, spinner };
+  }
+
+  /* =========================================================================
+     4) 모델 생성 — 무빙헤드 전체
+     ========================================================================= */
+  function createLightModel(){
+    lightRoot = new THREE.Group();
+    lightRoot.position.y = 0.02;
+    scene.add(lightRoot);
+
+    // ============================ A. 헤드 외장 ============================
+    // A-1 전면 헤드 셸(열린 원통) + 렌즈 마운트 베젤
+    {
+      const g = new THREE.Group();
+      M(new THREE.CylinderGeometry(0.12, 0.11, 0.08, 32, 1, true), MAT.alu, g, 0,0,0, AX_Z); // 축=+Z
+      M(new THREE.TorusGeometry(0.12, 0.008, 8, 40), MAT.chromeDim, g, 0,0,0.045);            // 전면 베젤
+      reg(g, new THREE.Vector3(0, HEAD_Y, 0.10), new THREE.Vector3(0,0,0.05), 0, 0.0, null);
+    }
+    // A-2 후면 헤드 셸(전면 셸과 맞물려 헤드를 빈틈없이 덮음) + 환기 슬롯 ×6 + 후면 캡
+    {
+      const g = new THREE.Group();
+      M(new THREE.CylinderGeometry(0.11, 0.105, 0.18, 32, 1, true), MAT.alu, g, 0,0,0, AX_Z);
+      M(new THREE.CircleGeometry(0.105, 32), MAT.aluDark, g, 0,0,-0.09, 0, PI, 0);  // 후면 캡(내부 가림)
+      for (let i=0;i<6;i++){
+        const a = (i/6)*PI*2;
+        M(new THREE.BoxGeometry(0.05, 0.008, 0.002), MAT.aluDark, g,
+          Math.cos(a)*0.105, Math.sin(a)*0.105, 0.04, 0,0, a+PI/2);
+      }
+      reg(g, new THREE.Vector3(0, HEAD_Y, -0.03), new THREE.Vector3(0,0.04,-0.12), 0, 0.0, null);
+    }
+    // A-3 헤드 상단 방열핀
+    {
+      const g = new THREE.Group();
+      M(new THREE.BoxGeometry(0.04, 0.06, 0.16), MAT.aluDark, g);
+      for (let i=-2;i<=2;i++) M(new THREE.BoxGeometry(0.05,0.05,0.004), MAT.aluDark, g, 0,0.005, i*0.03);
+      reg(g, new THREE.Vector3(0, HEAD_Y+0.075, -0.02), new THREE.Vector3(0,0.25,-0.05), 0.2, 0.0, '헤드 방열핀');
+    }
+    // A-4 헤드 냉각팬
+    {
+      const fan = buildFan(0.045, 0.012, 7, MAT.aluDark, MAT.chromeDim);
+      reg(fan.group, new THREE.Vector3(0, HEAD_Y, -0.105), new THREE.Vector3(0,0.08,-0.18), 0, 0.02, '헤드 냉각팬');
+      spinners.push({ obj: fan.spinner, speed: 0.08 });
+    }
+
+    // ====================== B. 광학 시스템(핵심 분해) ======================
+    // 광학 부품은 +Z(광학축) 방향으로 순서대로 펼쳐진다 — stagger delay로 일렬 정렬.
+    const glassFront = makeGlass(0xe8f4ff, 0.92, 0.02, 1.5);
+    const glassPrism = makeGlass(0xaaddff, 0.85, 0.015, 1.7);
+    const glassFocus = makeGlass(0xddeeff, 0.88, 0.03, 1.5);
+    const glassColl  = makeGlass(0xeaf2ff, 0.95, 0.01, 1.5);
+
+    // B-1 프론트 렌즈
+    {
+      const g = new THREE.Group();
+      M(new THREE.CylinderGeometry(0.088, 0.088, 0.02, 32), glassFront, g, 0,0,0, AX_Z, 0,0, false); // 렌즈 글래스
+      M(new THREE.TorusGeometry(0.092, 0.006, 8, 36), MAT.chrome, g, 0,0,0.006);                      // 베젤
+      M(new THREE.CylinderGeometry(0.095, 0.095, 0.006, 32, 1, true), MAT.alu, g, 0,0,-0.006, AX_Z);  // 리테이너 링
+      reg(g, new THREE.Vector3(0, HEAD_Y, 0.125), new THREE.Vector3(0,0,0.55), 0.4, 0.00, '프론트 렌즈');
+    }
+    // B-2 아이리스 조리개 (링 + 블레이드 ×8)
+    {
+      const g = new THREE.Group();
+      M(new THREE.TorusGeometry(0.075, 0.008, 6, 36), MAT.aluDark, g);
+      const bladeMat = new THREE.MeshStandardMaterial({ color:0x1a1a1a, metalness:0.92, roughness:0.12, envMapIntensity:1.3 });
+      for (let i=0;i<8;i++){
+        const a=(i/8)*PI*2;
+        M(new THREE.BoxGeometry(0.028,0.003,0.002), bladeMat, g,
+          Math.cos(a)*0.05, Math.sin(a)*0.05, 0, 0,0, a+0.9);
+      }
+      reg(g, new THREE.Vector3(0, HEAD_Y, 0.10), new THREE.Vector3(0,0,0.42), 0.6, 0.06, '아이리스 조리개');
+    }
+    // B-3 회전 프리즘 (하우징 + 오각 크리스탈)
+    {
+      const g = new THREE.Group();
+      M(new THREE.CylinderGeometry(0.065,0.065,0.025,16,1,true), MAT.alu, g, 0,0,0, AX_Z);
+      const sp = new THREE.Group();
+      M(new THREE.CylinderGeometry(0.045,0.045,0.022,5), glassPrism, sp, 0,0,0, AX_Z, 0,0, false);
+      g.add(sp);
+      reg(g, new THREE.Vector3(0, HEAD_Y, 0.05), new THREE.Vector3(0,0.08,0.30), 0.5, 0.10, '회전 프리즘');
+      spinners.push({ obj: sp, speed: 0.025 });
+    }
+    // B-4 포커스 모듈 (슬라이딩 튜브 + 내부 렌즈)
+    {
+      const g = new THREE.Group();
+      M(new THREE.CylinderGeometry(0.07,0.07,0.04,24,1,true),
+        new THREE.MeshStandardMaterial({color:0x151515, metalness:0.7, roughness:0.4, envMapIntensity:1.1}), g, 0,0,0, AX_Z);
+      M(new THREE.CylinderGeometry(0.052,0.052,0.006,24), glassFocus, g, 0,0,0, AX_Z, 0,0, false);
+      reg(g, new THREE.Vector3(0, HEAD_Y, 0.025), new THREE.Vector3(0,0,0.20), 0.3, 0.14, '포커스 모듈');
+    }
+    // B-5 고보 휠 2 (회전 고보) — 디스크 + 컬러 고보 ×6 (InstancedMesh, 휠과 함께 회전)
+    {
+      const g = new THREE.Group();
+      const sp = makeGoboWheel(0.075);
+      g.add(sp);
+      reg(g, new THREE.Vector3(0, HEAD_Y, 0.0), new THREE.Vector3(-0.12,0,0.13), 0.3, 0.18, '고보 휠 2');
+      spinners.push({ obj: sp, speed: 0.015 });
+    }
+    // B-6 고보 휠 1 (고정 고보) — 약간 큰 반경, 반대 방향 회전
+    {
+      const g = new THREE.Group();
+      const sp = makeGoboWheel(0.078, 0.5);
+      g.add(sp);
+      reg(g, new THREE.Vector3(0, HEAD_Y, -0.025), new THREE.Vector3(0.12,0,0.08), 0.3, 0.22, '고보 휠 1');
+      spinners.push({ obj: sp, speed: -0.012 });
+    }
+    // B-7 컬러 휠 — 파이조각 6색(투과감 있는 transparent standard, 투과 카운트 절약)
+    {
+      const g = new THREE.Group();
+      const sp = new THREE.Group();
+      M(new THREE.CylinderGeometry(0.085,0.085,0.005,32,1,true), MAT.aluDark, sp, 0,0,0, AX_Z); // 프레임 림
+      const cols = [0xff2200,0x0044ff,0x00cc44,0xffcc00,0xcc00ff,0xffffff];
+      for (let i=0;i<6;i++){
+        const shape = new THREE.Shape();
+        const a0 = i*(PI/3), a1 = a0 + PI/3 - 0.02;
+        shape.moveTo(0,0);
+        shape.absarc(0,0,0.082, a0, a1, false);
+        shape.lineTo(0,0);
+        const geo = new THREE.ExtrudeGeometry(shape, { depth:0.003, bevelEnabled:false });
+        const mat = new THREE.MeshStandardMaterial({
+          color: cols[i], metalness:0.0, roughness:0.06,
+          transparent:true, opacity:0.62, emissive: cols[i], emissiveIntensity:0.12,
+          side: THREE.DoubleSide, envMapIntensity:1.2
+        });
+        // ExtrudeGeometry는 XY평면에 두께가 +Z → 디스크 그대로 광학축 정렬
+        M(geo, mat, sp, 0,0,-0.0015, 0,0,0, false);
+      }
+      g.add(sp);
+      colorWheelSpinner = sp;
+      reg(g, new THREE.Vector3(0, HEAD_Y, -0.05), new THREE.Vector3(0,-0.20,0.03), 0.3, 0.26, '컬러 휠');
+      spinners.push({ obj: sp, speed: 0.01 });
+    }
+    // B-8 디퓨저(프로스트)
+    {
+      const g = new THREE.Group();
+      M(new THREE.CylinderGeometry(0.068,0.068,0.003,24), new THREE.MeshStandardMaterial({
+        color:0xf0f4ff, metalness:0.0, roughness:0.25, transparent:true, opacity:0.4, envMapIntensity:1.0
+      }), g, 0,0,0, AX_Z, 0,0, false);
+      reg(g, new THREE.Vector3(0, HEAD_Y, 0.075), new THREE.Vector3(0,0.05,0.36), 0.2, 0.16, '디퓨저');
+    }
+    // B-9 파라볼릭 리플렉터 (LatheGeometry, +Z로 개구부)
+    {
+      const g = new THREE.Group();
+      const pts = [
+        new THREE.Vector2(0.01,0.0), new THREE.Vector2(0.03,0.01), new THREE.Vector2(0.055,0.04),
+        new THREE.Vector2(0.075,0.09), new THREE.Vector2(0.085,0.14)
+      ];
+      // Lathe는 +Y로 열림 → rx로 눕혀 개구부를 +Z 로
+      M(new THREE.LatheGeometry(pts, 32), MAT.mirror, g, 0,0,-0.07, -AX_Z, 0,0, false);
+      reg(g, new THREE.Vector3(0, HEAD_Y, -0.085), new THREE.Vector3(0,0,-0.30), 0, 0.30, '리플렉터');
+    }
+
+    // ========================= C. 광원 어셈블리 =========================
+    // C-1 LED 엔진 (히트스프레더 + 칩 3×3 + 인광체 링 + 실제 PointLight)
+    {
+      const g = new THREE.Group();
+      M(new THREE.BoxGeometry(0.055,0.055,0.012), MAT.chromeDim, g);
+      for (let i=0;i<3;i++) for (let j=0;j<3;j++)
+        M(new THREE.BoxGeometry(0.006,0.006,0.001), MAT.led, g, (i-1)*0.012, (j-1)*0.012, 0.007, 0,0,0, false);
+      M(new THREE.CylinderGeometry(0.022,0.022,0.002,16), MAT.phosphor, g, 0,0,0.008, AX_Z, 0,0, false);
+      ledLight = new THREE.PointLight(0xffffff, 0.8, 0.3, 2);
+      ledLight.position.set(0,0,0.02);
+      g.add(ledLight);
+      reg(g, new THREE.Vector3(0, HEAD_Y, -0.10), new THREE.Vector3(0,-0.10,-0.40), 0.3, 0.34, 'LED 엔진');
+    }
+    // C-2 LED 드라이버 보드
+    {
+      const g = new THREE.Group();
+      M(new THREE.BoxGeometry(0.05,0.002,0.07), MAT.pcb, g);
+      const compCols=[0x222222,0x884400,0x113366,0x444444,0x661111];
+      for (let i=0;i<5;i++) M(new THREE.BoxGeometry(0.008,0.005,0.008),
+        new THREE.MeshStandardMaterial({color:compCols[i], metalness:0.3, roughness:0.6}),
+        g, (i-2)*0.009, 0.0035, (i%2?0.015:-0.015));
+      reg(g, new THREE.Vector3(0, HEAD_Y, -0.115), new THREE.Vector3(0.18,0,-0.28), 0.3, 0.30, 'LED 드라이버 보드');
+    }
+    // C-3 콜리메이터 렌즈 (LED 바로 앞)
+    {
+      const g = new THREE.Group();
+      M(new THREE.CylinderGeometry(0.030,0.030,0.015,24), glassColl, g, 0,0,0, AX_Z, 0,0, false);
+      reg(g, new THREE.Vector3(0, HEAD_Y, -0.075), new THREE.Vector3(0,0,-0.20), 0.2, 0.28, '콜리메이터');
+    }
+
+    // ========================= D. 요크(팬/틸트 암) =========================
+    // D-1 좌측 요크 암
+    reg(makeYokeArm(-1), new THREE.Vector3(-0.155, -0.06, 0), new THREE.Vector3(-0.35,-0.05,0), 0, 0.0, '좌측 요크 암');
+    // D-2 우측 요크 암 (틸트 모터 하우징 포함)
+    reg(makeYokeArm(+1, true), new THREE.Vector3(0.155, -0.06, 0), new THREE.Vector3(0.35,-0.05,0), 0, 0.0, '우측 요크 암');
+    // D-3 요크 하단 커넥팅 바
+    {
+      const g = new THREE.Group();
+      M(new THREE.CylinderGeometry(0.015,0.015,0.30,16), MAT.chromeDim, g, 0,0,0, 0,0,AX_Z); // 축=X
+      reg(g, new THREE.Vector3(0, -0.23, 0), new THREE.Vector3(0,-0.15,0), 0, 0.0, null);
+    }
+    // D-4 틸트 케이블 루프
+    {
+      const g = new THREE.Group();
+      const curve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(-0.04, 0.10, -0.02), new THREE.Vector3(-0.02, 0.02, -0.05),
+        new THREE.Vector3(0.0, -0.04, -0.02), new THREE.Vector3(0.0, 0.0, 0.03)
+      ]);
+      M(new THREE.TubeGeometry(curve, 24, 0.005, 8, false), MAT.rubber, g);
+      reg(g, new THREE.Vector3(-0.10, 0.04, -0.02), new THREE.Vector3(0.08,0.12,0), 0, 0.0, null);
+    }
+
+    // ============================ E. 베이스 ============================
+    // E-1 메인 베이스 하우징(라운드 모서리 표현)
+    {
+      const g = new THREE.Group();
+      M(new THREE.BoxGeometry(0.32,0.14,0.26), MAT.alu, g);
+      for (const sx of [-1,1]) for (const sz of [-1,1])
+        M(new THREE.CylinderGeometry(0.02,0.02,0.14,12), MAT.alu, g, sx*0.16, 0, sz*0.13);
+      reg(g, new THREE.Vector3(0, BASE_Y, 0), new THREE.Vector3(0,-0.30,0), 0, 0.05, '베이스 하우징');
+    }
+    // E-2 팬 모터 상단 커버
+    {
+      const g = new THREE.Group();
+      M(new THREE.CylinderGeometry(0.06,0.08,0.04,20), MAT.aluDark, g);
+      reg(g, new THREE.Vector3(0, -0.26, 0), new THREE.Vector3(0,-0.22,0), 0.3, 0.05, '팬 모터');
+    }
+    // E-3 베이스 상단 패널
+    {
+      const g = new THREE.Group();
+      M(new THREE.BoxGeometry(0.20,0.008,0.18), MAT.aluDark, g);
+      reg(g, new THREE.Vector3(0, -0.265, 0), new THREE.Vector3(0,-0.38,0.04), 0, 0.10, null);
+    }
+    // E-4 후면 I/O 패널
+    {
+      const g = new THREE.Group();
+      M(new THREE.BoxGeometry(0.30,0.13,0.006), MAT.aluDark, g);
+      reg(g, new THREE.Vector3(0, BASE_Y, -0.135), new THREE.Vector3(0,0,-0.22), 0, 0.08, null);
+    }
+    // E-5 / E-6 DMX 입력 / 출력 (XLR 5핀)
+    reg(makeXLR(), new THREE.Vector3(-0.06, -0.32, -0.15), new THREE.Vector3(-0.06,0,-0.35), 0, 0.12, 'DMX 입력');
+    reg(makeXLR(), new THREE.Vector3( 0.06, -0.32, -0.15), new THREE.Vector3( 0.06,0,-0.35), 0, 0.12, 'DMX 출력');
+    // E-7 파워 인렛(파워콘)
+    {
+      const g = new THREE.Group();
+      M(new THREE.BoxGeometry(0.028,0.022,0.015), MAT.power, g);
+      for (let i=-1;i<=1;i++) M(new THREE.CylinderGeometry(0.0025,0.0025,0.01,8), MAT.chrome, g, i*0.007,0,-0.005, AX_Z);
+      reg(g, new THREE.Vector3(0.11, -0.37, -0.148), new THREE.Vector3(0,-0.04,-0.35), 0, 0.12, null);
+    }
+    // E-8 베이스 냉각팬 ×2 (측면, 축=±X)
+    {
+      const fL = buildFan(0.04,0.01,7, MAT.aluDark, MAT.chromeDim);
+      const wrapL = new THREE.Group(); fL.group.rotation.y = AX_Z; wrapL.add(fL.group);
+      reg(wrapL, new THREE.Vector3(-0.165, BASE_Y, 0), new THREE.Vector3(-0.28,0,0), 0, 0.1, '베이스 냉각팬');
+      spinners.push({ obj: fL.spinner, speed: 0.1 });
+
+      const fR = buildFan(0.04,0.01,7, MAT.aluDark, MAT.chromeDim);
+      const wrapR = new THREE.Group(); fR.group.rotation.y = AX_Z; wrapR.add(fR.group);
+      reg(wrapR, new THREE.Vector3(0.165, BASE_Y, 0), new THREE.Vector3(0.28,0,0), 0, 0.1, null);
+      spinners.push({ obj: fR.spinner, speed: 0.1 });
+    }
+    // E-9 메인 컨트롤 보드(대형 PCB + 컴포넌트)
+    {
+      const g = new THREE.Group();
+      M(new THREE.BoxGeometry(0.26,0.002,0.20), MAT.pcb, g);
+      // IC칩
+      const icMat = new THREE.MeshStandardMaterial({color:0x111111, metalness:0.4, roughness:0.5});
+      for (let i=0;i<4;i++) M(new THREE.BoxGeometry(0.018,0.004,0.018), icMat, g, (i-1.5)*0.04, 0.003, 0.03);
+      // 전해 캐패시터 ×4
+      const capMat = new THREE.MeshStandardMaterial({color:0x002244, metalness:0.4, roughness:0.45});
+      for (let i=0;i<4;i++) M(new THREE.CylinderGeometry(0.006,0.006,0.014,10), capMat, g, (i-1.5)*0.035, 0.008, -0.02);
+      // 히트싱크
+      M(new THREE.BoxGeometry(0.03,0.014,0.022),
+        new THREE.MeshStandardMaterial({color:0x555555, metalness:0.85, roughness:0.3}), g, -0.08, 0.008, -0.05);
+      reg(g, new THREE.Vector3(0, -0.37, 0), new THREE.Vector3(0,-0.45,0.06), 0, 0.14, '메인 컨트롤 보드');
+    }
+    // E-10 전원부
+    {
+      const g = new THREE.Group();
+      M(new THREE.BoxGeometry(0.08,0.06,0.12), new THREE.MeshStandardMaterial({color:0x0a0a0a, metalness:0.5, roughness:0.6}), g);
+      M(new THREE.CylinderGeometry(0.02,0.02,0.05,12), MAT.chromeDim, g, 0.02,0,0.04, AX_Z); // 토로이달 트랜스 느낌
+      reg(g, new THREE.Vector3(0.0, -0.335, 0.03), new THREE.Vector3(0,-0.52,-0.05), 0, 0.16, '전원부');
+    }
+
+    // ========================= F. 마운팅 / 리깅 =========================
+    // F-1 오메가 클램프
+    {
+      const g = new THREE.Group();
+      M(new THREE.BoxGeometry(0.08,0.04,0.06), MAT.aluDark, g);
+      for (const sx of [-1,1]) M(new THREE.CylinderGeometry(0.008,0.008,0.06,8), MAT.chrome, g, sx*0.03, -0.03, 0);
+      reg(g, new THREE.Vector3(0, -0.43, 0), new THREE.Vector3(0,-0.60,0), 0.2, 0.05, '오메가 클램프');
+    }
+    // F-2 세이프티 케이블 훅(열린 고리)
+    {
+      const g = new THREE.Group();
+      M(new THREE.TorusGeometry(0.018,0.004,8,24, PI*1.8), MAT.chrome, g);
+      reg(g, new THREE.Vector3(0.05, -0.30, -0.11), new THREE.Vector3(0.05,-0.65,0), 0.5, 0.05, null);
+    }
+    // F-3 트러스 바 단면 (분해 안 됨 — 배경 컨텍스트)
+    {
+      const g = new THREE.Group();
+      M(new THREE.BoxGeometry(0.6,0.025,0.025), MAT.truss, g);
+      // 대각 보강재 ×3 (InstancedMesh)
+      const dg = new THREE.BoxGeometry(0.14,0.008,0.008);
+      const inst = new THREE.InstancedMesh(dg, MAT.truss, 3);
+      const m4=new THREE.Matrix4(), q=new THREE.Quaternion(), p=new THREE.Vector3(), s=new THREE.Vector3(1,1,1), e=new THREE.Euler();
+      for (let i=0;i<3;i++){ e.set(0,0,(i%2?1:-1)*0.9); q.setFromEuler(e); p.set((i-1)*0.18,0,0); m4.compose(p,q,s); inst.setMatrixAt(i,m4);}
+      inst.instanceMatrix.needsUpdate=true; g.add(inst);
+      // 트러스는 explodeDist 0 (고정)
+      reg(g, new THREE.Vector3(0, 0.46, 0), new THREE.Vector3(0,0,0), 0, 0, null);
+    }
+
+    // ============================ G. 디테일 ============================
+    // G-1 헤드 조립 나사 ×4 (InstancedMesh, 법선 방향으로 분해 + 스핀)
+    addInstancedScrews({
+      count: 4, headR: 0.005, headH: 0.003, bodyR: 0.0025, bodyH: 0.012,
+      mat: MAT.chrome, delay: 0.32, dist: 0.10, spin: 6.0,
+      place: (i)=>{ const a=(i/4)*PI*2 + PI/4; return {
+        pos: new THREE.Vector3(Math.cos(a)*0.118 + 0, HEAD_Y + Math.sin(a)*0.118, 0.10),
+        dir: new THREE.Vector3(Math.cos(a), Math.sin(a), 0) };
+      }
+    });
+    // G-2 요크 틸트 잠금 노브 ×2
+    for (const sx of [-1,1]){
+      const g = new THREE.Group();
+      M(new THREE.CylinderGeometry(0.012,0.009,0.018,6), MAT.knob, g, 0,0,0, 0,0,AX_Z);
+      reg(g, new THREE.Vector3(sx*0.16, HEAD_Y, 0.0), new THREE.Vector3(sx*0.10,0.06,0), 0.5, 0.3, null);
+    }
+    // G-3 베이스 마운팅 볼트 ×4 (InstancedMesh, -Y 분해 + 스핀)
+    addInstancedScrews({
+      count: 4, headR: 0.006, headH: 0.004, bodyR: 0.003, bodyH: 0.016,
+      mat: MAT.chromeDim, delay: 0.30, dist: 0.18, spin: 8.0,
+      bodyAxisY: true,
+      place: (i)=>{ const sx=(i<2?-1:1), sz=(i%2?-1:1); return {
+        pos: new THREE.Vector3(sx*0.14, BASE_Y-0.07, sz*0.11),
+        dir: new THREE.Vector3(0,-1,0) };
+      }
+    });
+  }
+
+  let colorWheelSpinner = null;
+
+  // 고보 휠 빌더 — 디스크 + 컬러 고보 ×6 (InstancedMesh, 휠과 함께 회전)
+  function makeGoboWheel(radius, angOff=0){
+    const sp = new THREE.Group();
+    M(new THREE.CylinderGeometry(radius, radius, 0.004, 32, 1, true),
+      new THREE.MeshStandardMaterial({color:0x0d0d0d, metalness:0.8, roughness:0.3, envMapIntensity:1.2}),
+      sp, 0,0,0, AX_Z);
+    const gg = new THREE.CircleGeometry(0.013, 18);
+    const inst = new THREE.InstancedMesh(gg, new THREE.MeshBasicMaterial({ vertexColors:false }), 6);
+    inst.castShadow=false;
+    const cols=[0xff5533,0x33ff88,0x4488ff,0xffdd44,0xcc55ff,0xffffff];
+    const m4=new THREE.Matrix4(), q=new THREE.Quaternion(), p=new THREE.Vector3(), s=new THREE.Vector3(1,1,1), c=new THREE.Color();
+    for (let i=0;i<6;i++){
+      const a=(i/6)*PI*2 + angOff;
+      p.set(Math.cos(a)*radius*0.6, Math.sin(a)*radius*0.6, 0.003);
+      m4.compose(p,q,s); inst.setMatrixAt(i,m4);
+      inst.setColorAt(i, c.setHex(cols[i]));
+    }
+    inst.instanceMatrix.needsUpdate=true; if(inst.instanceColor) inst.instanceColor.needsUpdate=true;
+    sp.add(inst);
+    return sp;
+  }
+
+  // 요크 암 빌더
+  function makeYokeArm(sign, withMotor=false){
+    const g = new THREE.Group();
+    const armMat = new THREE.MeshPhysicalMaterial({color:0x131313, metalness:0.8, roughness:0.3, clearcoat:0.3, envMapIntensity:1.2});
+    M(new THREE.BoxGeometry(0.028, 0.34, 0.022), armMat, g);              // 주 암
+    M(new THREE.SphereGeometry(0.016,16,16), armMat, g, 0, 0.17, 0);       // 상단 라운드
+    M(new THREE.SphereGeometry(0.016,16,16), armMat, g, 0, -0.17, 0);      // 하단 라운드
+    M(new THREE.CylinderGeometry(0.018,0.018,0.035,16), MAT.aluDark, g,    // 틸트 피봇(축=X, 헤드쪽)
+      -sign*0.025, 0.165, 0, 0,0,AX_Z);
+    if (withMotor) M(new THREE.BoxGeometry(0.04,0.05,0.04),
+      new THREE.MeshStandardMaterial({color:0x0d0d0d, metalness:0.7, roughness:0.35}), g, -sign*0.02, 0.12, 0);
+    return g;
+  }
+
+  // XLR 5핀 소켓 빌더
+  function makeXLR(){
+    const g = new THREE.Group();
+    M(new THREE.CylinderGeometry(0.016,0.016,0.025,16), MAT.aluDark, g, 0,0,0, AX_Z);
+    for (let i=0;i<5;i++){
+      const a=(i/5)*PI*2;
+      M(new THREE.CylinderGeometry(0.002,0.002,0.015,6), MAT.chrome, g,
+        Math.cos(a)*0.007, Math.sin(a)*0.007, 0.006, AX_Z);
+    }
+    return g;
+  }
+
+  /* InstancedMesh 나사/볼트 — 머리+몸통을 합친 단일 인스턴스 메시 2개로 구성하고
+     프레임마다 분해 매트릭스를 갱신(법선 방향 이동 + 풀리는 스핀). */
+  function addInstancedScrews(opt){
+    const headGeo = new THREE.CylinderGeometry(opt.headR, opt.headR, opt.headH, 6);
+    const bodyGeo = new THREE.CylinderGeometry(opt.bodyR, opt.bodyR, opt.bodyH, 8);
+    const headInst = new THREE.InstancedMesh(headGeo, opt.mat, opt.count);
+    const bodyInst = new THREE.InstancedMesh(bodyGeo, opt.mat, opt.count);
+    lightRoot.add(headInst); lightRoot.add(bodyInst);
+
+    const items = [];
+    for (let i=0;i<opt.count;i++){
+      const pl = opt.place(i);
+      items.push({ home: pl.pos.clone(), dir: pl.dir.clone().normalize() });
+    }
+    instExplode.push({
+      headInst, bodyInst, items, opt,
+      // 축 보정: 나사 몸통이 분해 방향을 향하도록 하는 쿼터니언
+    });
+  }
+
+  /* =========================================================================
+     5) 조명 — 키/림/필/탑/앰비언트/RectArea (스튜디오 4점 + 소프트박스)
+     ========================================================================= */
+  function setupLights(){
+    RectAreaLightUniformsLib.init();
+
+    // a. 키 라이트(따뜻) — 메인 스페큘러
+    const key = new THREE.DirectionalLight(0xfff5e0, 3.0);
+    key.position.set(-1.5, 3.0, 2.0);
+    key.castShadow = true;
+    key.shadow.mapSize.set(2048,2048);
+    const c = key.shadow.camera;
+    c.left=-1.2; c.right=1.2; c.top=1.2; c.bottom=-1.2; c.near=0.1; c.far=8;
+    key.shadow.bias = -0.0003; key.shadow.radius = 3;
+    scene.add(key);
+
+    // b. 림 라이트(차가움) — 실루엣 분리
+    const rim = new THREE.DirectionalLight(0x8899ff, 2.0);
+    rim.position.set(2.0, 1.5, -2.5);
+    scene.add(rim);
+
+    // c. 필 라이트 — 하단 부드럽게
+    const fill = new THREE.DirectionalLight(0xffffff, 0.3);
+    fill.position.set(1.0, -1.0, 1.5);
+    scene.add(fill);
+
+    // d. 탑 포인트
+    const top = new THREE.PointLight(0xffffff, 0.6, 4, 2);
+    top.position.set(0, 3, 0);
+    scene.add(top);
+
+    // e. 앰비언트
+    ambient = new THREE.AmbientLight(0x111122, 0.35);
+    scene.add(ambient);
+
+    // f. RectAreaLight 소프트박스
+    const rect = new THREE.RectAreaLight(0xffe8cc, 3.0, 2, 3);
+    rect.position.set(-2, 1, 1);
+    rect.lookAt(0,0,0);
+    scene.add(rect);
+  }
+
+  /* =========================================================================
+     6) 바닥 / 빔 / 플레어 / 먼지 / 리더라인
+     ========================================================================= */
+  // 부드러운 방사형 글로우 텍스처(렌즈 플레어용) — 캔버스 런타임 생성
+  function makeGlowTexture(){
+    const c = document.createElement('canvas'); c.width = c.height = 128;
+    const ctx = c.getContext('2d');
+    const g = ctx.createRadialGradient(64,64,0, 64,64,64);
+    g.addColorStop(0,   'rgba(255,255,255,1)');
+    g.addColorStop(0.25,'rgba(200,225,255,0.7)');
+    g.addColorStop(1,   'rgba(170,205,255,0)');
+    ctx.fillStyle = g; ctx.fillRect(0,0,128,128);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
+  function setupExtras(){
+    // 바닥
+    const floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(5,5),
+      new THREE.MeshStandardMaterial({ color:0x040406, metalness:0.05, roughness:0.95, transparent:true, opacity:0.78 })
+    );
+    floor.rotation.x = -PI/2; floor.position.y = -0.62; floor.receiveShadow = true;
+    scene.add(floor);
+
+    // 빔 라이트(헤드 전면에서 +Z로 방출 — 결합/유휴 시)
+    beamMat = new THREE.MeshBasicMaterial({ color:0xffeecc, transparent:true, opacity:0.03, side:THREE.BackSide, depthWrite:false });
+    beamMesh = new THREE.Mesh(new THREE.ConeGeometry(0.22, 1.6, 32, 1, true), beamMat);
+    beamMesh.rotation.x = -AX_Z;             // 원뿔 축을 +Z로
+    beamMesh.position.set(0, HEAD_Y+0.02, 0.9);
+    lightRoot.add(beamMesh);
+
+    // 렌즈 플레어(부드러운 방사형 글로우 — 솔리드 사각형 방지를 위해 radial 텍스처 사용)
+    flareMat = new THREE.SpriteMaterial({ map: makeGlowTexture(), color:0xaaccff, transparent:true, opacity:0.0, blending:THREE.AdditiveBlending, depthWrite:false });
+    flareMesh = new THREE.Sprite(flareMat);
+    flareMesh.scale.set(0.16,0.16,1);
+    flareMesh.position.set(0, HEAD_Y, 0.16);
+    lightRoot.add(flareMesh);
+
+    // 먼지 파티클
+    const N=180, pos=new Float32Array(N*3);
+    for (let i=0;i<N;i++){
+      const r=1.4*Math.cbrt(Math.random()), ct=Math.random()*2-1, st=Math.sqrt(1-ct*ct), ph=Math.random()*PI*2;
+      pos[i*3]=r*st*Math.cos(ph); pos[i*3+1]=r*st*Math.sin(ph)*0.6; pos[i*3+2]=r*ct;
+    }
+    const pg=new THREE.BufferGeometry(); pg.setAttribute('position', new THREE.BufferAttribute(pos,3));
+    const dust=new THREE.Points(pg, new THREE.PointsMaterial({ color:0xffffff, size:0.003, transparent:true, opacity:0.28, depthWrite:false, blending:THREE.AdditiveBlending }));
+    scene.add(dust); window.__dust = dust;
+  }
+
+  /* =========================================================================
+     7) 후처리 — RenderPass → UnrealBloom → OutputPass
+     ========================================================================= */
+  function setupPostFX(){
+    composer = new EffectComposer(renderer);
+    composer.addPass(new RenderPass(scene, camera));
+    bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(window.innerWidth, window.innerHeight),
+      0.25, 0.6, 0.82                      // strength, radius, threshold
+    );
+    composer.addPass(bloomPass);
+    composer.addPass(new OutputPass());
+  }
+
+  /* =========================================================================
+     8) 컨트롤 — OrbitControls (분해 트리거 + 오토로테이트)
+     ========================================================================= */
+  let autoResume = null;
+  function setupControls(){
+    controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.05;
+    controls.enablePan = false;
+    controls.minDistance = minD;
+    controls.maxDistance = maxD;
+    controls.target.set(0, -0.02, 0);
+    controls.autoRotate = true;
+    controls.autoRotateSpeed = 0.35;
+    // 입력 시 오토로테이트 정지 → 4초 후 재개
+    controls.addEventListener('start', ()=>{ controls.autoRotate=false; if(autoResume) clearTimeout(autoResume); });
+    controls.addEventListener('end',   ()=>{ if(autoResume) clearTimeout(autoResume); autoResume=setTimeout(()=>controls.autoRotate=true, 4000); });
+  }
+
+  /* =========================================================================
+     9) CSS2D 라벨 렌더러
+     ========================================================================= */
+  function setupLabels(){
+    labelRenderer = new CSS2DRenderer();
+    labelRenderer.setSize(window.innerWidth, window.innerHeight);
+    labelRenderer.domElement.style.position='absolute';
+    labelRenderer.domElement.style.top='0';
+    labelRenderer.domElement.style.pointerEvents='none';
+    document.getElementById('labels').appendChild(labelRenderer.domElement);
+  }
+
+  /* =========================================================================
+     10) 분해/결합 갱신 — 위치/회전/리더라인/라벨/빔/UI
+     ========================================================================= */
+  const indFill = document.getElementById('indFill');
+  const _v = new THREE.Vector3();
+  const _m4 = new THREE.Matrix4(), _q = new THREE.Quaternion(), _s = new THREE.Vector3(1,1,1), _e = new THREE.Euler();
+  // 나사 몸통 축(Y)을 분해 방향으로 돌리는 보정용
+  const _up = new THREE.Vector3(0,1,0);
+
+  function updateExplode(easedT){
+    // 부품별 stagger 보간
+    for (const p of parts){
+      const u=p.userData;
+      if (u.explodeDist < 1e-6){ continue; }   // 고정 부품(트러스)
+      const localT = clamp01((easedT - u.delay) / (1 - u.delay));
+      _v.copy(u.explodeDir).multiplyScalar(u.explodeDist * localT).add(u.home);
+      p.position.copy(_v);
+      p.rotation.z = u.baseRotZ + u.spin * localT;
+    }
+
+    // InstancedMesh 나사/볼트 분해
+    for (const grp of instExplode){
+      const { headInst, bodyInst, items, opt } = grp;
+      const localT = clamp01((easedT - opt.delay) / (1 - opt.delay));
+      for (let i=0;i<items.length;i++){
+        const it = items[i];
+        _v.copy(it.dir).multiplyScalar(opt.dist*localT).add(it.home);
+        // 몸통 축을 분해 방향으로 정렬 + 풀리는 스핀
+        _q.setFromUnitVectors(_up, it.dir);
+        const spinQ = new THREE.Quaternion().setFromAxisAngle(it.dir, opt.spin*localT);
+        _q.premultiply(spinQ);
+        // 머리
+        _m4.compose(_v, _q, _s); headInst.setMatrixAt(i, _m4);
+        // 몸통(머리 뒤쪽으로 약간 이동)
+        const bodyPos = _v.clone().addScaledVector(it.dir, -(opt.headH*0.5 + opt.bodyH*0.5));
+        _m4.compose(bodyPos, _q, _s); bodyInst.setMatrixAt(i, _m4);
+      }
+      headInst.instanceMatrix.needsUpdate = true;
+      bodyInst.instanceMatrix.needsUpdate = true;
+    }
+
+    // UI 인디케이터
+    indFill.style.width = (explode*100).toFixed(1) + '%';
+  }
+
+  /* =========================================================================
+     11) 렌더 루프
+     ========================================================================= */
+  function animate(){
+    requestAnimationFrame(animate);
+    const t = clock.getElapsedTime();
+
+    controls.update();
+
+    // 거리 → 분해량(가까울수록 1) → 스무딩 → easing
+    // 분해 밴드[explodeNear, explodeFar] 기준 — 그보다 멀어지면 결합 상태로 여백만 확보
+    const d = controls.getDistance();
+    const rawT = clamp01((explodeFar - d) / (explodeFar - explodeNear));
+    explode = THREE.MathUtils.lerp(explode, rawT, 0.08);
+    updateExplode(easeInOutCubic(explode));
+
+    // 상시 회전(팬/휠/프리즘) — 결합 상태에 가까울수록 또렷
+    for (const s of spinners) s.obj.rotation.z += s.speed;
+
+    // 빔 — 결합/유휴 시만 보이고 분해되면 사라짐
+    if (beamMat){
+      const idle = (0.02 + Math.sin(t*2)*0.01);
+      beamMat.opacity = Math.max(0, idle * (1 - clamp01(explode/0.1)));
+    }
+    // 렌즈 플레어 — 카메라가 렌즈 정면을 볼수록 강함(결합 시)
+    if (flareMat){
+      camera.getWorldDirection(_v);                       // 카메라가 보는 방향
+      const facing = clamp01(-_v.z);                       // +Z(렌즈 정면)에 가까울수록
+      flareMat.opacity = facing * 0.5 * (1 - clamp01(explode/0.15));
+    }
+    // 컬러 휠 투과광 — 회전에 따라 앰비언트 색을 아주 미세하게 틴트
+    if (colorWheelSpinner && ambient){
+      const cols=[0xff2200,0x0044ff,0x00cc44,0xffcc00,0xcc00ff,0xffffff];
+      const idx = Math.floor((colorWheelSpinner.rotation.z/(PI*2))*6 % 6 + 6) % 6;
+      ambient.color.lerp(new THREE.Color(cols[idx]).multiplyScalar(0.6), 0.02);
+    }
+    // 먼지 드리프트
+    if (window.__dust) window.__dust.rotation.y += 0.0003;
+
+    composer.render();
+    labelRenderer.render(scene, camera);
+  }
+
+  /* =========================================================================
+     12) 리사이즈
+     ========================================================================= */
+  function onResize(){
+    camera.aspect = window.innerWidth/window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    composer.setSize(window.innerWidth, window.innerHeight);
+    bloomPass.setSize(window.innerWidth, window.innerHeight);
+    labelRenderer.setSize(window.innerWidth, window.innerHeight);
+  }
+
+  /* =============================== 부트스트랩 =============================== */
+  function init(){
+    setupRenderer();
+    setupEnvironment();
+    buildMaterials();
+    createLightModel();
+    setupLights();
+    setupExtras();
+    setupPostFX();
+    setupControls();
+    setupLabels();
+    window.addEventListener('resize', onResize);
+    // 로딩 페이드아웃
+    const ld = document.getElementById('loading');
+    ld.style.opacity = '0'; setTimeout(()=>ld.remove(), 700);
+    animate();
+  }
+
+  init();
+  </script>
+</body>
+</html>
